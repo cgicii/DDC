@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 130 54">
+  <rect x="1" y="1" width="128" height="52" rx="6" fill="#0d1117" stroke="#5b6675" stroke-width="2"/>
+  <text data-part="readout" x="120" y="35" text-anchor="end" fill="#3ddc84"
+        font-size="22" font-family="ui-monospace, Menlo, monospace">--</text>
+</svg>

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 110 110">
+  <path d="M12 102 L26 34 L84 34 L98 102 Z" fill="#151b24" stroke="#5b6675" stroke-width="2"/>
+  <rect x="20" y="22" width="70" height="12" rx="4" fill="#2c333e" stroke="#5b6675"/>
+  <!-- Inkscape 등에서 편한 id 방식 훅. data-part 로 정규화된다. -->
+  <g id="part-rotor">
+    <ellipse cx="55" cy="28" rx="6" ry="16" fill="#4da3ff"/>
+    <ellipse cx="55" cy="28" rx="16" ry="6" fill="#4da3ff"/>
+  </g>
+</svg>

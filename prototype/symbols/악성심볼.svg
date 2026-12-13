@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60">
+  <script>window.__pwned = true;</script>
+  <rect x="2" y="2" width="56" height="56" fill="#ff5f56" onload="window.__pwned2 = true"/>
+  <a href="javascript:alert(1)"><circle cx="30" cy="30" r="10" fill="#fff"/></a>
+</svg>

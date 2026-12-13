@@ -81,6 +81,7 @@
   <span style="width:12px"></span>
   <button id="btnSave">JSON 저장</button>
   <button id="btnLoad">불러오기</button>
+  <button id="btnImport">심볼 가져오기</button>
   <button id="btnDemo">샘플 화면</button>
   <button id="btnClear">전체 삭제</button>
   <span style="flex:1"></span>
@@ -356,9 +357,157 @@ const num = v => (typeof v === "number" ? v : Number(v) || 0);
 const truthy = v => v === true || num(v) > 0.5;
 
 /* ------------------------------------------------------------------ *
+ * 2b. 외부 심볼 라이브러리 — SVG 파일을 그대로 심볼로 쓴다.
+ *
+ * 내장 심볼은 코드로 그렸지만, 실제 현장 라이브러리는 디자이너가 그린
+ * 파일이다. 심볼을 코드가 아니라 데이터로 두면 개발자 손을 타지 않고
+ * 라이브러리를 늘릴 수 있다.
+ *
+ * 애니메이션 훅은 SVG 안에 표시한다. 둘 중 아무 방식이나 된다.
+ *     <rect data-part="level" .../>      ← 권장
+ *     <rect id="part-level" .../>        ← Inkscape/Illustrator 에서 편한 쪽
+ *
+ * 훅 이름
+ *     level   : 레벨/개도 — 아래에서 위로 차오른다
+ *     rotor   : 회전 — bool 이 참이면 돈다
+ *     lamp    : 색 변화 — bool 에 따라 on/off 색
+ *     readout : 값 표시 — <text> 의 내용을 바꾼다
+ *
+ * 훅이 하나도 없으면 정적 심볼로 쓰인다. color 모드에서는 심볼 전체를
+ * 칠하는 것으로 대신한다.
+ * ------------------------------------------------------------------ */
+
+/** 가져온 SVG 를 그대로 믿지 않는다. 스크립트·이벤트·외부 참조를 걷어낸다. */
+function sanitizeSvg(doc) {
+  const bad = [];
+  doc.querySelectorAll("script, foreignObject, use[href^='http'], image[href^='http']")
+     .forEach(el => { bad.push(el.tagName); el.remove(); });
+
+  doc.querySelectorAll("*").forEach(el => {
+    for (const attr of [...el.attributes]) {
+      const name = attr.name.toLowerCase();
+      const val = (attr.value || "").trim().toLowerCase();
+      if (name.startsWith("on")) { el.removeAttribute(attr.name); bad.push(name); }
+      else if ((name === "href" || name === "xlink:href") && val.startsWith("javascript:")) {
+        el.removeAttribute(attr.name); bad.push(name);
+      }
+      // id="part-xxx" 를 data-part="xxx" 로 정규화한다.
+      if (name === "id" && val.startsWith("part-")) {
+        el.setAttribute("data-part", val.slice(5));
+      }
+    }
+  });
+  return bad;
+}
+
+/** SVG 텍스트 → 심볼 정의. 실패하면 사유를 담은 오류를 던진다. */
+function parseSymbol(name, svgText) {
+  const doc = new DOMParser().parseFromString(svgText, "image/svg+xml");
+  if (doc.querySelector("parsererror")) throw new Error("SVG 파싱 실패");
+  const root = doc.documentElement;
+  if (root.tagName.toLowerCase() !== "svg") throw new Error("최상위 요소가 <svg> 가 아닙니다");
+
+  const stripped = sanitizeSvg(root);
+
+  // 크기: viewBox 우선, 없으면 width/height, 그것도 없으면 기본값.
+  let vb = (root.getAttribute("viewBox") || "").trim().split(/[\s,]+/).map(Number);
+  if (vb.length !== 4 || vb.some(isNaN)) {
+    const w = parseFloat(root.getAttribute("width")) || 100;
+    const h = parseFloat(root.getAttribute("height")) || 100;
+    vb = [0, 0, w, h];
+  }
+
+  const hooks = [...root.querySelectorAll("[data-part]")]
+                  .map(el => el.getAttribute("data-part"));
+
+  return {
+    label: name,
+    viewBox: vb.join(" "),
+    w: Math.round(vb[2]), h: Math.round(vb[3]),
+    inner: root.innerHTML,
+    hooks: [...new Set(hooks)],
+    stripped
+  };
+}
+
+/** 커스텀 심볼용 공통 draw/apply. 훅이 있으면 쓰고, 없으면 정적으로 둔다. */
+function customDef(type, c) {
+  const part = (root, name) => root.querySelector(`[data-part="${name}"]`);
+
+  return {
+    label: c.label,
+    w: c.w, h: c.h,
+    defaultMode: c.hooks.includes("level")   ? "level"
+               : c.hooks.includes("rotor")   ? "rotate"
+               : c.hooks.includes("readout") ? "text"
+               : c.hooks.includes("lamp")    ? "color" : "none",
+
+    draw(n) {
+      const g = el("g");
+      // 중첩 <svg> 에 viewBox 를 주면 크기 조절은 브라우저가 알아서 한다.
+      const s = el("svg", { width: n.w, height: n.h, viewBox: c.viewBox,
+                            preserveAspectRatio: "none", overflow: "visible" });
+      s.innerHTML = c.inner;
+
+      // level 훅용 클립. 원본 도형이 무슨 모양이든 아래에서 위로 차오르게 한다.
+      const [vx, vy, vw, vh] = c.viewBox.split(" ").map(Number);
+      const defs = el("defs");
+      const cp = el("clipPath", { id: `clip-${n.id}` });
+      cp.appendChild(el("rect", { x: vx, y: vy, width: vw, height: vh }));
+      defs.appendChild(cp);
+      s.insertBefore(defs, s.firstChild);
+
+      g.appendChild(s);
+      return g;
+    },
+
+    apply(g, n, val) {
+      const s = g.querySelector("svg");
+      if (!s) return;
+      const [vx, vy, vw, vh] = c.viewBox.split(" ").map(Number);
+
+      if (n.mode === "level") {
+        const pct = Math.max(0, Math.min(100, num(val)));
+        const rect = s.querySelector("clipPath rect");
+        const h = vh * pct / 100;
+        rect.setAttribute("y", vy + (vh - h));
+        rect.setAttribute("height", h);
+        const target = part(s, "level") || s;
+        target.setAttribute("clip-path", `url(#clip-${n.id})`);
+
+      } else if (n.mode === "rotate") {
+        const target = part(s, "rotor") || s;
+        target.classList.toggle("spin", truthy(val));
+
+      } else if (n.mode === "color") {
+        const color = truthy(val) ? (n.onColor || "#3ddc84") : (n.offColor || "#5b6675");
+        const target = part(s, "lamp");
+        if (target) target.setAttribute("fill", color);
+        else s.querySelectorAll("path,rect,circle,ellipse,polygon,polyline")
+              .forEach(sh => sh.setAttribute("fill", color));
+
+      } else if (n.mode === "text") {
+        const t = part(s, "readout") || s.querySelector("text");
+        if (t) t.textContent = (typeof val === "number" ? val.toFixed(1) : String(val))
+                             + (n.unit ? " " + n.unit : "");
+      }
+    }
+  };
+}
+
+/** 내장 심볼과 가져온 심볼을 한 곳에서 찾는다. */
+function getSym(type) {
+  if (SYMBOLS[type]) return SYMBOLS[type];
+  const c = scene.symbols && scene.symbols[type];
+  if (c) return customDef(type, c);
+  return SYMBOLS.label;        // 정의를 잃어버린 노드도 화면은 깨지지 않게
+}
+
+/* ------------------------------------------------------------------ *
  * 3. 씬 모델 — 저장 포맷이 곧 이 JSON이다.
  * ------------------------------------------------------------------ */
-let scene = { version: 1, width: 1100, height: 680, nodes: [] };
+// symbols: 가져온 심볼 정의. 씬에 같이 실어야 저장 파일이 자족적이 된다.
+let scene = { version: 1, width: 1100, height: 680, symbols: {}, nodes: [] };
 let selectedId = null;
 let placing = null;
 let runtime = false;
@@ -370,7 +519,7 @@ const sheet  = document.getElementById("sheet");
 const status = document.getElementById("status");
 
 function addNode(type, x, y) {
-  const s = SYMBOLS[type];
+  const s = getSym(type);
   const n = {
     id: "n" + (seq++), type,
     x: Math.round(x / 10) * 10, y: Math.round(y / 10) * 10,
@@ -388,7 +537,7 @@ function addNode(type, x, y) {
 function render() {
   layer.textContent = "";
   for (const n of scene.nodes) {
-    const g = SYMBOLS[n.type].draw(n);
+    const g = getSym(n.type).draw(n);
     g.setAttribute("transform", `translate(${n.x},${n.y})`);
     g.dataset.id = n.id;
     g.style.cursor = runtime ? "default" : "move";
@@ -407,7 +556,7 @@ function paint() {
     let v;
     if (runtime && n.tag && TAGS[n.tag]) v = TAGS[n.tag].v;
     else v = n.mode === "text" ? "--" : (n.mode === "level" ? 50 : 0);
-    SYMBOLS[n.type].apply(g, n, v);
+    getSym(n.type).apply(g, n, v);
   }
 }
 
@@ -442,7 +591,7 @@ sheet.addEventListener("mousedown", evt => {
   const p = svgPoint(evt);
 
   if (placing) {
-    addNode(placing, p.x - SYMBOLS[placing].w / 2, p.y - SYMBOLS[placing].h / 2);
+    addNode(placing, p.x - getSym(placing).w / 2, p.y - getSym(placing).h / 2);
     document.querySelectorAll("#palette button").forEach(b => b.classList.remove("on"));
     placing = null;
     setStatus("");
@@ -496,7 +645,7 @@ function showProps() {
   if (!n) { box.innerHTML = '<div class="hint">선택된 심볼이 없습니다.</div>'; return; }
 
   box.innerHTML = `
-    <div class="tag" style="color:var(--dim)">${n.id} · ${SYMBOLS[n.type].label}</div>
+    <div class="tag" style="color:var(--dim)">${n.id} · ${getSym(n.type).label}</div>
     <label class="f">포인트 태그</label>
     <select id="pTag">
       <option value="">(바인딩 없음)</option>
@@ -669,6 +818,26 @@ function setStatus(msg) { status.textContent = msg; }
 document.getElementById("btnEdit").onclick = () => setMode(false);
 document.getElementById("btnRun").onclick  = () => setMode(true);
 
+/** 파일 선택 공통 처리.
+    input 을 DOM 에 붙이지 않으면 브라우저·자동화 환경에 따라 change 가
+    오지 않는다. 숨겨서 붙였다가 쓰고 나면 제거한다. */
+function pickFiles(accept, multiple = false) {
+  return new Promise(resolve => {
+    const inp = document.createElement("input");
+    inp.type = "file";
+    inp.accept = accept;
+    inp.multiple = multiple;
+    inp.style.display = "none";
+    document.body.appendChild(inp);
+    inp.addEventListener("change", () => {
+      const files = [...inp.files];
+      inp.remove();
+      resolve(files);
+    }, { once: true });
+    inp.click();
+  });
+}
+
 document.getElementById("btnSave").onclick = () => {
   const blob = new Blob([JSON.stringify(scene, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
@@ -678,44 +847,79 @@ document.getElementById("btnSave").onclick = () => {
   setStatus("hmi-scene.json 저장됨");
 };
 
-document.getElementById("btnLoad").onclick = () => {
-  const inp = document.createElement("input");
-  inp.type = "file"; inp.accept = ".json";
-  inp.onchange = () => {
-    const f = inp.files[0];
-    if (!f) return;
-    const rd = new FileReader();
-    rd.onload = () => {
-      try {
-        scene = JSON.parse(rd.result);
-        seq = scene.nodes.reduce((m, n) => Math.max(m, +n.id.slice(1) + 1), 1);
-        render();
-        setStatus(f.name + " 불러옴 (" + scene.nodes.length + "개)");
-      } catch (e) { setStatus("JSON 파싱 실패: " + e.message); }
-    };
-    rd.readAsText(f);
-  };
-  inp.click();
+document.getElementById("btnLoad").onclick = async () => {
+  const [f] = await pickFiles(".json");
+  if (!f) return;
+  try {
+    scene = JSON.parse(await f.text());
+    scene.symbols = scene.symbols || {};
+    seq = scene.nodes.reduce((m, n) => Math.max(m, +n.id.slice(1) + 1), 1);
+    buildPalette();           // 저장 파일에 실려 온 심볼도 팔레트에 올린다
+    render();
+    setStatus(f.name + " 불러옴 (" + scene.nodes.length + "개)");
+  } catch (e) { setStatus("JSON 파싱 실패: " + e.message); }
 };
 
 document.getElementById("btnClear").onclick = () => {
   scene.nodes = []; selectedId = null; render(); showProps();
 };
 
-/* 팔레트 구성 */
+/* 팔레트 구성 — 내장 심볼 + 가져온 심볼 */
 const pal = document.getElementById("palette");
-for (const [type, s] of Object.entries(SYMBOLS)) {
-  const b = document.createElement("button");
-  b.textContent = s.label;
-  b.onclick = () => {
-    const on = placing === type;
-    document.querySelectorAll("#palette button").forEach(x => x.classList.remove("on"));
-    placing = on ? null : type;
-    if (placing) { b.classList.add("on"); setStatus("캔버스를 클릭해 배치"); }
-    else setStatus("");
-  };
-  pal.appendChild(b);
+
+function buildPalette() {
+  pal.textContent = "";
+  const entries = [
+    ...Object.entries(SYMBOLS).map(([t, s]) => [t, s.label, false]),
+    ...Object.entries(scene.symbols || {}).map(([t, c]) => [t, c.label, true]),
+  ];
+  for (const [type, label, custom] of entries) {
+    const b = document.createElement("button");
+    b.textContent = label;
+    if (custom) b.title = "가져온 심볼 · 훅: " +
+      ((scene.symbols[type].hooks || []).join(", ") || "없음 (정적)");
+    b.style.borderStyle = custom ? "dashed" : "solid";
+    b.onclick = () => {
+      const on = placing === type;
+      document.querySelectorAll("#palette button").forEach(x => x.classList.remove("on"));
+      placing = on ? null : type;
+      if (placing) { b.classList.add("on"); setStatus("캔버스를 클릭해 배치"); }
+      else setStatus("");
+    };
+    pal.appendChild(b);
+  }
 }
+buildPalette();
+
+/* 심볼 가져오기 — SVG 파일 여러 개를 한 번에 받는다. */
+/** SVG 파일 목록을 심볼 라이브러리에 등록한다.
+    파일 선택 위젯과 분리해 두면 라이브러리를 FTP·폴더 스캔 등
+    다른 경로로 받아올 때도 이 함수만 재사용하면 된다. */
+async function importSymbolFiles(files) {
+  const ok = [], fail = [], stripped = [];
+  scene.symbols = scene.symbols || {};
+  for (const f of files) {
+    const name = f.name.replace(/\.svg$/i, "");
+    try {
+      const def = parseSymbol(name, await f.text());
+      scene.symbols["x:" + name] = def;
+      ok.push(`${name}(${def.hooks.length ? def.hooks.join("/") : "정적"})`);
+      if (def.stripped.length) stripped.push(name);
+    } catch (e) {
+      fail.push(`${name}: ${e.message}`);
+    }
+  }
+  buildPalette();
+  let msg = ok.length ? `심볼 ${ok.length}개 가져옴 — ${ok.join(", ")}` : "";
+  if (stripped.length) msg += ` · 스크립트 제거: ${stripped.join(", ")}`;
+  if (fail.length) msg += ` · 실패 ${fail.length}건: ${fail.join("; ")}`;
+  setStatus(msg || "가져온 심볼이 없습니다");
+  return { ok, fail, stripped };
+}
+
+document.getElementById("btnImport").onclick = async () => {
+  await importSymbolFiles(await pickFiles(".svg,image/svg+xml", true));
+};
 
 /* ------------------------------------------------------------------ *
  * 8. 샘플 화면 — AHU 계통도. 작화 결과물이 JSON 한 덩어리임을 보여준다.

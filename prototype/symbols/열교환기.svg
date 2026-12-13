@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 70">
+  <rect x="2" y="2" width="136" height="66" rx="6" fill="#151b24" stroke="#5b6675" stroke-width="2"/>
+  <path d="M14 20 H126 M14 35 H126 M14 50 H126" stroke="#3a4250" stroke-width="5" stroke-linecap="round"/>
+  <!-- 레벨 훅: 아래에서 위로 차오른다 -->
+  <rect data-part="level" x="6" y="6" width="128" height="58" rx="4" fill="#2f7fd4" fill-opacity="0.55"/>
+</svg>

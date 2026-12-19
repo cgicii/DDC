@@ -59,6 +59,8 @@
   table.tags td { padding: 2px 4px; border-bottom: 1px solid var(--line); }
   table.tags td:last-child { text-align: right; font-family: ui-monospace, Menlo, Consolas, monospace; }
   .hint { color: var(--dim); font-size: 11px; margin-top: 10px; line-height: 1.6; }
+  /* 배경 도면은 currentColor 로 들어온다. 색은 화면이 정한다. */
+  #bglayer { color: #8fa0b5; }
   .chip {
     font-size: 11px; padding: 3px 9px; border-radius: 10px;
     border: 1px solid var(--line); background: var(--panel2);
@@ -93,6 +95,16 @@
 
 <main>
   <aside>
+    <div class="grp">도면 배경</div>
+    <button id="btnBg" style="width:100%">도면 SVG 열기</button>
+    <div id="bgCtl" hidden>
+      <label class="f">투명도 <span id="bgOpVal">35%</span></label>
+      <input id="bgOp" type="range" min="5" max="100" value="35">
+      <label class="f">레이어</label>
+      <div id="bgLayers"></div>
+      <button id="btnBgOff" style="width:100%;margin-top:6px">배경 제거</button>
+    </div>
+
     <div class="grp">심볼</div>
     <div class="pal" id="palette"></div>
     <div class="hint">
@@ -109,6 +121,7 @@
         </pattern>
       </defs>
       <rect id="bg" width="100%" height="100%" fill="url(#grid)"/>
+      <g id="bglayer"></g>
       <g id="layer"></g>
       <rect id="selbox" class="selbox" style="display:none"/>
     </svg>
@@ -987,6 +1000,101 @@ async function importSymbolFiles(files) {
 
 document.getElementById("btnImport").onclick = async () => {
   await importSymbolFiles(await pickFiles(".svg,image/svg+xml", true));
+};
+
+/* ------------------------------------------------------------------ *
+ * 7b. 도면 배경 — 기존 도면을 깔고 그 위에 심볼을 얹는다.
+ *
+ * DXF 는 tools/dxf_to_svg.py 로 SVG 로 바꿔서 넣는다. 레이어별로
+ * <g data-layer="..."> 로 묶여 나오므로 여기서 켜고 끌 수 있다.
+ *
+ * 배경은 심볼 레이어 아래(#bglayer)에 있고 포인터 이벤트를 받지 않는다.
+ * 도면을 깔아도 심볼 선택·드래그가 방해받지 않아야 한다.
+ * ------------------------------------------------------------------ */
+const bglayer = document.getElementById("bglayer");
+
+/** 도면 SVG 를 배경으로 깐다. 살균은 심볼과 같은 경로를 쓴다. */
+function setBackground(svgText, src) {
+  const doc = new DOMParser().parseFromString(svgText, "image/svg+xml");
+  if (doc.querySelector("parsererror")) throw new Error("SVG 파싱 실패");
+  const root = doc.documentElement;
+  if (root.tagName.toLowerCase() !== "svg") throw new Error("최상위 요소가 <svg> 가 아닙니다");
+  const stripped = sanitizeSvg(root);
+
+  const vb = (root.getAttribute("viewBox") || "").trim();
+  bglayer.textContent = "";
+  const holder = el("svg", {
+    width: scene.width, height: scene.height,
+    viewBox: vb || `0 0 ${scene.width} ${scene.height}`,
+    preserveAspectRatio: "xMidYMid meet",
+  });
+  holder.innerHTML = root.innerHTML;
+  // 도면은 보기용이다. 클릭은 전부 심볼 레이어로 흘려보낸다.
+  holder.style.pointerEvents = "none";
+  bglayer.appendChild(holder);
+
+  const layers = [...holder.querySelectorAll("[data-layer]")]
+                   .map(g => g.getAttribute("data-layer"));
+  scene.background = {
+    src: src || "", opacity: scene.background?.opacity ?? 0.35,
+    hidden: scene.background?.hidden || [],
+  };
+  applyBackground();
+  buildBgLayers(layers);
+  document.getElementById("bgCtl").hidden = false;
+  return { layers, stripped };
+}
+
+function applyBackground() {
+  const b = scene.background;
+  bglayer.style.opacity = b ? b.opacity : 1;
+  const hidden = new Set(b?.hidden || []);
+  bglayer.querySelectorAll("[data-layer]").forEach(g => {
+    g.style.display = hidden.has(g.getAttribute("data-layer")) ? "none" : "";
+  });
+}
+
+function buildBgLayers(layers) {
+  const box = document.getElementById("bgLayers");
+  box.textContent = "";
+  const hidden = new Set(scene.background?.hidden || []);
+  for (const name of layers) {
+    const id = "bgl_" + name;
+    const row = document.createElement("label");
+    row.style.cssText = "display:flex;gap:6px;align-items:center;font-size:11px;padding:1px 0";
+    row.innerHTML = `<input type="checkbox" id="${id}" ${hidden.has(name) ? "" : "checked"}
+                            style="width:auto"> ${name}`;
+    row.querySelector("input").onchange = e => {
+      const h = new Set(scene.background.hidden);
+      e.target.checked ? h.delete(name) : h.add(name);
+      scene.background.hidden = [...h];
+      applyBackground();
+    };
+    box.appendChild(row);
+  }
+}
+
+document.getElementById("btnBg").onclick = async () => {
+  const [f] = await pickFiles(".svg,image/svg+xml");
+  if (!f) return;
+  try {
+    const r = setBackground(await f.text(), f.name);
+    setStatus(`도면 배경 ${f.name} — 레이어 ${r.layers.length}개` +
+      (r.stripped.length ? ` · 스크립트 제거됨` : ""));
+  } catch (e) { setStatus("도면 로드 실패: " + e.message); }
+};
+
+document.getElementById("btnBgOff").onclick = () => {
+  bglayer.textContent = "";
+  delete scene.background;
+  document.getElementById("bgCtl").hidden = true;
+  setStatus("배경 제거됨");
+};
+
+document.getElementById("bgOp").oninput = e => {
+  const v = +e.target.value / 100;
+  document.getElementById("bgOpVal").textContent = e.target.value + "%";
+  if (scene.background) { scene.background.opacity = v; applyBackground(); }
 };
 
 /* 라이브러리 불러오기 ------------------------------------------------ *

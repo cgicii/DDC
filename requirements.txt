@@ -1,0 +1,2 @@
+# tools/dxf_to_svg.py — DXF 도면 → 배경 SVG 변환
+ezdxf>=1.4

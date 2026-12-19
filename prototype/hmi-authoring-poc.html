@@ -81,10 +81,12 @@
   <span style="width:12px"></span>
   <button id="btnSave">JSON 저장</button>
   <button id="btnLoad">불러오기</button>
+  <button id="btnLib">라이브러리</button>
   <button id="btnImport">심볼 가져오기</button>
   <button id="btnDemo">샘플 화면</button>
   <button id="btnClear">전체 삭제</button>
   <span style="flex:1"></span>
+  <span id="libchip" class="chip off">라이브러리 없음</span>
   <span id="link" class="chip off">모의 데이터</span>
   <span id="status" class="hint" style="margin:0"></span>
 </header>
@@ -495,19 +497,82 @@ function customDef(type, c) {
   };
 }
 
-/** 내장 심볼과 가져온 심볼을 한 곳에서 찾는다. */
+/* ------------------------------------------------------------------ *
+ * 2c. 심볼 라이브러리 — 화면과 분리된 별도 파일.
+ *
+ * 화면 JSON 은 심볼 정의를 싣지 않고 id 로만 참조한다 (type: "lib:보일러").
+ * 심볼 하나를 고치면 라이브러리 파일만 바꾸면 되고, 화면 수십 장을 다시
+ * 쓸 일이 없다.
+ *
+ * LIB 은 씬 바깥에 있다. 씬을 갈아끼워도 라이브러리는 그대로 남는다.
+ * ------------------------------------------------------------------ */
+const LIB = {};                  // id → 심볼 정의 (파싱·살균 완료)
+let libInfo = null;              // 로드된 라이브러리 메타
+
+/** 라이브러리 객체를 등록한다. SVG 살균은 여기(브라우저)에서만 한다. */
+function loadLibrary(obj) {
+  if (!obj || obj.format !== "hmi-symbol-library")
+    throw new Error("심볼 라이브러리 파일이 아닙니다");
+
+  const ok = [], fail = [], stripped = [];
+  for (const [id, s] of Object.entries(obj.symbols || {})) {
+    try {
+      const def = parseSymbol(s.label || id, s.svg);
+      LIB["lib:" + id] = def;   // 내장 심볼 이름과 겹쳐도 충돌하지 않게
+      ok.push(id);
+      if (def.stripped.length) stripped.push(id);
+    } catch (e) {
+      fail.push(`${id}: ${e.message}`);
+    }
+  }
+  libInfo = { name: obj.name || "(이름 없음)", generated: obj.generated || "", count: ok.length };
+  buildPalette();
+  render();                      // 자리표시자로 그려져 있던 심볼이 제자리를 찾는다
+  return { ok, fail, stripped };
+}
+
+/** 라이브러리에 없는 심볼은 숨기지 않고 자리표시자로 드러낸다.
+    조용히 사라지면 화면이 왜 비었는지 알 수 없다. */
+function missingDef(type) {
+  const name = type.replace(/^lib:/, "");
+  return {
+    label: name + " (없음)", w: 90, h: 60, defaultMode: "none",
+    draw(n) {
+      const g = el("g");
+      g.appendChild(el("rect", { x: 0, y: 0, width: n.w, height: n.h, rx: 4,
+        fill: "none", stroke: "#ff5f56", "stroke-width": 1.5,
+        "stroke-dasharray": "5 3" }));
+      const t = el("text", { x: n.w / 2, y: n.h / 2 + 4, "text-anchor": "middle",
+        fill: "#ff5f56", "font-size": 11 });
+      t.textContent = name;
+      g.appendChild(t);
+      return g;
+    },
+    apply() {}
+  };
+}
+
+/** 내장 심볼 → 라이브러리 → (구버전) 씬 내장 정의 → 자리표시자 */
 function getSym(type) {
   if (SYMBOLS[type]) return SYMBOLS[type];
-  const c = scene.symbols && scene.symbols[type];
-  if (c) return customDef(type, c);
-  return SYMBOLS.label;        // 정의를 잃어버린 노드도 화면은 깨지지 않게
+  if (LIB[type]) return customDef(type, LIB[type]);
+  const legacy = scene.symbols && scene.symbols[type];
+  if (legacy) return customDef(type, legacy);
+  return missingDef(type);
+}
+
+/** 화면이 요구하는 심볼 중 라이브러리에 없는 것. */
+function missingSymbols() {
+  return [...new Set(scene.nodes.map(n => n.type))]
+    .filter(t => !SYMBOLS[t] && !LIB[t] && !(scene.symbols && scene.symbols[t]));
 }
 
 /* ------------------------------------------------------------------ *
  * 3. 씬 모델 — 저장 포맷이 곧 이 JSON이다.
  * ------------------------------------------------------------------ */
-// symbols: 가져온 심볼 정의. 씬에 같이 실어야 저장 파일이 자족적이 된다.
-let scene = { version: 1, width: 1100, height: 680, symbols: {}, nodes: [] };
+// 심볼 정의는 싣지 않는다. library 에 어느 라이브러리를 쓰는지만 적는다.
+let scene = { version: 2, width: 1100, height: 680,
+              library: "symbols/library.json", nodes: [] };
 let selectedId = null;
 let placing = null;
 let runtime = false;
@@ -852,11 +917,13 @@ document.getElementById("btnLoad").onclick = async () => {
   if (!f) return;
   try {
     scene = JSON.parse(await f.text());
-    scene.symbols = scene.symbols || {};
+    // 구버전(v1) 파일은 symbols 를 싣고 있다. 그대로 두면 getSym 이 받아준다.
     seq = scene.nodes.reduce((m, n) => Math.max(m, +n.id.slice(1) + 1), 1);
     buildPalette();           // 저장 파일에 실려 온 심볼도 팔레트에 올린다
     render();
-    setStatus(f.name + " 불러옴 (" + scene.nodes.length + "개)");
+    const miss = missingSymbols();
+    setStatus(f.name + " 불러옴 (" + scene.nodes.length + "개)" +
+      (miss.length ? ` · 라이브러리에 없는 심볼 ${miss.length}종: ${miss.join(", ")}` : ""));
   } catch (e) { setStatus("JSON 파싱 실패: " + e.message); }
 };
 
@@ -871,13 +938,13 @@ function buildPalette() {
   pal.textContent = "";
   const entries = [
     ...Object.entries(SYMBOLS).map(([t, s]) => [t, s.label, false]),
-    ...Object.entries(scene.symbols || {}).map(([t, c]) => [t, c.label, true]),
+    ...Object.entries(LIB).map(([t, c]) => [t, c.label, true]),
   ];
   for (const [type, label, custom] of entries) {
     const b = document.createElement("button");
     b.textContent = label;
-    if (custom) b.title = "가져온 심볼 · 훅: " +
-      ((scene.symbols[type].hooks || []).join(", ") || "없음 (정적)");
+    if (custom) b.title = "라이브러리 심볼 · 훅: " +
+      ((LIB[type].hooks || []).join(", ") || "없음 (정적)");
     b.style.borderStyle = custom ? "dashed" : "solid";
     b.onclick = () => {
       const on = placing === type;
@@ -897,12 +964,11 @@ buildPalette();
     다른 경로로 받아올 때도 이 함수만 재사용하면 된다. */
 async function importSymbolFiles(files) {
   const ok = [], fail = [], stripped = [];
-  scene.symbols = scene.symbols || {};
   for (const f of files) {
     const name = f.name.replace(/\.svg$/i, "");
     try {
       const def = parseSymbol(name, await f.text());
-      scene.symbols["x:" + name] = def;
+      LIB["lib:" + name] = def;   // 라이브러리에 바로 올린다
       ok.push(`${name}(${def.hooks.length ? def.hooks.join("/") : "정적"})`);
       if (def.stripped.length) stripped.push(name);
     } catch (e) {
@@ -910,9 +976,11 @@ async function importSymbolFiles(files) {
     }
   }
   buildPalette();
+  render();
   let msg = ok.length ? `심볼 ${ok.length}개 가져옴 — ${ok.join(", ")}` : "";
   if (stripped.length) msg += ` · 스크립트 제거: ${stripped.join(", ")}`;
   if (fail.length) msg += ` · 실패 ${fail.length}건: ${fail.join("; ")}`;
+  if (ok.length) msg += " · 저장하려면 tools/build_symbol_library.py 로 라이브러리를 다시 만드세요";
   setStatus(msg || "가져온 심볼이 없습니다");
   return { ok, fail, stripped };
 }
@@ -920,6 +988,52 @@ async function importSymbolFiles(files) {
 document.getElementById("btnImport").onclick = async () => {
   await importSymbolFiles(await pickFiles(".svg,image/svg+xml", true));
 };
+
+/* 라이브러리 불러오기 ------------------------------------------------ *
+ * file:// 로 열면 브라우저가 CORS 때문에 fetch 를 막는다. 그래서 자동
+ * 로드를 시도하되, 막히면 수동 불러오기로 넘긴다. 정적 웹서버로 띄우면
+ * (브리지와 같은 호스트라도) 자동 로드가 된다.
+ * ------------------------------------------------------------------ */
+function setLibChip() {
+  const chip = document.getElementById("libchip");
+  if (libInfo) {
+    chip.className = "chip live";
+    chip.textContent = `${libInfo.name} · ${libInfo.count}종`;
+    chip.title = libInfo.generated ? "생성 " + libInfo.generated : "";
+  } else {
+    chip.className = "chip off";
+    chip.textContent = "라이브러리 없음";
+  }
+}
+
+function reportLib(r, where) {
+  let msg = `라이브러리 ${where} — 심볼 ${r.ok.length}종`;
+  if (r.stripped.length) msg += ` · 스크립트 제거: ${r.stripped.join(", ")}`;
+  if (r.fail.length) msg += ` · 실패 ${r.fail.length}건: ${r.fail.join("; ")}`;
+  const miss = missingSymbols();
+  if (miss.length) msg += ` · 아직 없는 심볼: ${miss.join(", ")}`;
+  setLibChip();
+  setStatus(msg);
+}
+
+document.getElementById("btnLib").onclick = async () => {
+  const [f] = await pickFiles(".json");
+  if (!f) return;
+  try { reportLib(loadLibrary(JSON.parse(await f.text())), f.name); }
+  catch (e) { setStatus("라이브러리 로드 실패: " + e.message); }
+};
+
+async function autoLoadLibrary() {
+  if (!scene.library) return;
+  try {
+    const res = await fetch(scene.library);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    reportLib(loadLibrary(await res.json()), scene.library);
+  } catch (e) {
+    setLibChip();
+    setStatus(`라이브러리 자동 로드 실패 (${e.message}) — [라이브러리] 버튼으로 직접 열거나 웹서버로 띄우세요`);
+  }
+}
 
 /* ------------------------------------------------------------------ *
  * 8. 샘플 화면 — AHU 계통도. 작화 결과물이 JSON 한 덩어리임을 보여준다.
@@ -961,6 +1075,7 @@ document.getElementById("btnDemo").onclick = () => {
 };
 
 /* 초기 상태 */
+autoLoadLibrary();
 document.getElementById("btnDemo").click();
 showTags();
 </script>

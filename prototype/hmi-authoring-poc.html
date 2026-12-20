@@ -23,13 +23,15 @@
     background: var(--bg); color: var(--fg);
   }
   header {
-    display: flex; align-items: center; gap: 8px;
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap; row-gap: 6px;
     padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line);
   }
   header h1 { font-size: 14px; margin: 0 12px 0 0; font-weight: 600; }
   button, select {
     background: var(--panel2); color: var(--fg); border: 1px solid var(--line);
     border-radius: 4px; padding: 5px 10px; font: inherit; cursor: pointer;
+    /* 줄바꿈을 허용하면 "되돌리기"가 "되돌리 / 기"로 쪼개진다. 좁으면 줄을 넘긴다. */
+    white-space: nowrap; flex: 0 0 auto;
   }
   button:hover { border-color: var(--accent); }
   button.on { background: var(--accent); border-color: var(--accent); color: #08111c; font-weight: 600; }
@@ -48,6 +50,11 @@
   svg#sheet { display: block; background: #0d1117; }
   .sel { outline: none; }
   .selbox { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 4 3; }
+  .bandrect { fill: rgba(77,163,255,.12); stroke: var(--accent); stroke-width: 1; }
+  button:disabled { opacity: .35; cursor: default; border-color: var(--line); }
+  .btnrow { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+  .btnrow button { padding: 6px 2px; font-size: 15px; line-height: 1; }
+  .btnrow button#btnDup { font-size: 12px; }
   label.f { display: block; margin: 8px 0 2px; color: var(--dim); font-size: 11px; }
   input, aside select {
     width: 100%; background: var(--canvas); color: var(--fg);
@@ -81,16 +88,23 @@
   <button id="btnEdit" class="on">편집</button>
   <button id="btnRun">런타임</button>
   <span style="width:12px"></span>
+  <button id="btnUndo" disabled>↶</button>
+  <button id="btnRedo" disabled>↷</button>
+  <span style="width:8px"></span>
+  <button id="btnZoomOut">−</button>
+  <button id="btnZoomReset" title="Ctrl+0"><span id="zoomVal">100%</span></button>
+  <button id="btnZoomIn">+</button>
+  <span style="width:8px"></span>
   <button id="btnSave">JSON 저장</button>
   <button id="btnLoad">불러오기</button>
   <button id="btnLib">라이브러리</button>
   <button id="btnImport">심볼 가져오기</button>
   <button id="btnDemo">샘플 화면</button>
   <button id="btnClear">전체 삭제</button>
-  <span style="flex:1"></span>
+  <span style="flex:1 1 0"></span>
   <span id="libchip" class="chip off">라이브러리 없음</span>
   <span id="link" class="chip off">모의 데이터</span>
-  <span id="status" class="hint" style="margin:0"></span>
+  <span id="status" class="hint" style="margin:0;flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
 </header>
 
 <main>
@@ -121,15 +135,40 @@
         </pattern>
       </defs>
       <rect id="bg" width="100%" height="100%" fill="url(#grid)"/>
-      <g id="bglayer"></g>
-      <g id="layer"></g>
-      <rect id="selbox" class="selbox" style="display:none"/>
+      <!-- 확대·이동은 이 그룹 하나에만 건다. 격자는 바깥에 둬서 고정. -->
+      <g id="viewport">
+        <g id="bglayer"></g>
+        <g id="layer"></g>
+        <g id="selboxes"></g>
+        <rect id="bandRect" class="bandrect" style="display:none"/>
+      </g>
     </svg>
   </div>
 
   <aside class="right">
     <div class="grp">속성</div>
     <div id="props"><div class="hint">선택된 심볼이 없습니다.</div></div>
+    <div class="grp">정렬 · 순서</div>
+    <div class="btnrow">
+      <button data-align="left"    title="왼쪽 맞춤">⇤</button>
+      <button data-align="hcenter" title="가로 가운데">⇹</button>
+      <button data-align="right"   title="오른쪽 맞춤">⇥</button>
+      <button data-align="top"     title="위 맞춤">⤒</button>
+      <button data-align="vcenter" title="세로 가운데">⇳</button>
+      <button data-align="bottom"  title="아래 맞춤">⤓</button>
+      <button data-align="dh" title="가로 균등 (3개 이상)">↔≡</button>
+      <button data-align="dv" title="세로 균등 (3개 이상)">↕≡</button>
+      <button id="btnDup" title="복제 Ctrl+D">복제</button>
+    </div>
+    <div class="row" style="margin-top:4px">
+      <button id="btnFront" style="flex:1">맨 앞으로</button>
+      <button id="btnBack"  style="flex:1">맨 뒤로</button>
+    </div>
+    <div class="hint" style="margin-top:8px">
+      Shift+클릭 다중 선택 · 빈 곳 드래그로 범위 선택 · 방향키 이동(Shift 10px)<br>
+      Ctrl+Z/Y 되돌리기 · Ctrl+C/V/D · Ctrl+A 전체 · 휠 확대 · Space+드래그 이동
+    </div>
+
     <div class="grp">라이브 포인트</div>
     <table class="tags"><tbody id="tagTable"></tbody></table>
     <div class="hint">런타임 모드에서 모의 데이터가 갱신됩니다. 실제 연동 시 이 표가 SOX/BACnet 구독 결과로 대체됩니다.</div>
@@ -586,13 +625,14 @@ function missingSymbols() {
 // 심볼 정의는 싣지 않는다. library 에 어느 라이브러리를 쓰는지만 적는다.
 let scene = { version: 2, width: 1100, height: 680,
               library: "symbols/library.json", nodes: [] };
-let selectedId = null;
 let placing = null;
 let runtime = false;
 let seq = 1;
 
 const layer  = document.getElementById("layer");
-const selbox = document.getElementById("selbox");
+const selboxes = document.getElementById("selboxes");
+const bandRect = document.getElementById("bandRect");
+const viewport = document.getElementById("viewport");
 const sheet  = document.getElementById("sheet");
 const status = document.getElementById("status");
 
@@ -638,38 +678,144 @@ function paint() {
   }
 }
 
-function select(id) {
-  selectedId = id;
+/* ------------------------------------------------------------------ *
+ * 3b. 되돌리기 — 스냅샷 방식.
+ *
+ * 노드 수가 화면당 수백 개 수준이라 통째로 스냅샷을 떠도 부담이 없다.
+ * 변경마다 역연산을 짜는 방식(커맨드 패턴)은 작업 종류가 늘어날수록
+ * 빠뜨린 역연산 하나가 조용히 데이터를 깨뜨린다. 여기서는 단순한 쪽이
+ * 맞다.
+ *
+ * commit() 은 **동작이 끝난 뒤**에 부른다. 드래그 중에는 부르지 않고
+ * 마우스를 놓을 때 한 번, 입력란은 change(포커스 아웃) 때 한 번.
+ * 그러지 않으면 되돌리기 한 번에 1픽셀씩 움직인다.
+ * ------------------------------------------------------------------ */
+const HISTORY_MAX = 100;
+let history = [];
+let hIndex = -1;
+
+const snapshot = () => JSON.stringify({ nodes: scene.nodes, background: scene.background });
+
+function commit(label) {
+  const s = snapshot();
+  if (hIndex >= 0 && history[hIndex].s === s) return;   // 실제 변화가 없으면 쌓지 않는다
+  history = history.slice(0, hIndex + 1);
+  history.push({ s, label });
+  if (history.length > HISTORY_MAX) history.shift();
+  hIndex = history.length - 1;
+  updateHistoryUI();
+}
+
+function restore(i) {
+  if (i < 0 || i >= history.length) return;
+  const o = JSON.parse(history[i].s);
+  scene.nodes = o.nodes;
+  scene.background = o.background;
+  hIndex = i;
+  // 사라진 노드를 선택한 채로 두면 속성 패널이 유령을 가리킨다.
+  const alive = new Set(scene.nodes.map(n => n.id));
+  selection = new Set([...selection].filter(id => alive.has(id)));
+  render();
+  showProps();
+  updateHistoryUI();
+}
+
+const undo = () => { if (hIndex > 0) { restore(hIndex - 1); setStatus("되돌림: " + history[hIndex + 1].label); } };
+const redo = () => { if (hIndex < history.length - 1) { restore(hIndex + 1); setStatus("다시: " + history[hIndex].label); } };
+
+function updateHistoryUI() {
+  const u = document.getElementById("btnUndo"), r = document.getElementById("btnRedo");
+  if (!u) return;
+  u.disabled = hIndex <= 0;
+  r.disabled = hIndex >= history.length - 1;
+  u.title = hIndex > 0 ? "되돌리기: " + history[hIndex].label : "되돌릴 작업 없음";
+  r.title = hIndex < history.length - 1 ? "다시 실행: " + history[hIndex + 1].label : "";
+}
+
+/* ------------------------------------------------------------------ *
+ * 3c. 선택 — 여러 개를 동시에 다룬다.
+ * ------------------------------------------------------------------ */
+let selection = new Set();
+const selectedNodes = () => scene.nodes.filter(n => selection.has(n.id));
+const onlySelected = () => (selection.size === 1 ? selectedNodes()[0] : null);
+
+function select(id, additive = false) {
+  if (id === null) selection.clear();
+  else if (additive) selection.has(id) ? selection.delete(id) : selection.add(id);
+  else { selection.clear(); selection.add(id); }
   drawSel();
   showProps();
 }
 
 function drawSel() {
-  const n = scene.nodes.find(v => v.id === selectedId);
-  if (!n || runtime) { selbox.style.display = "none"; return; }
-  selbox.style.display = "";
-  selbox.setAttribute("x", n.x - 4);
-  selbox.setAttribute("y", n.y - 4);
-  selbox.setAttribute("width", n.w + 8);
-  selbox.setAttribute("height", n.h + 8);
+  selboxes.textContent = "";
+  if (runtime) return;
+  for (const n of selectedNodes()) {
+    selboxes.appendChild(el("rect", {
+      class: "selbox", x: n.x - 4, y: n.y - 4, width: n.w + 8, height: n.h + 8,
+    }));
+  }
 }
 
 /* ------------------------------------------------------------------ *
- * 4. 편집 상호작용 — 배치 / 선택 / 드래그 / 삭제
+ * 4. 편집 상호작용 — 배치 / 선택 / 드래그 / 확대 / 삭제
  * ------------------------------------------------------------------ */
+
+/** 화면 좌표 → 씬 좌표. 확대·이동(view)을 되돌려야 한다. */
 function svgPoint(evt) {
   const r = sheet.getBoundingClientRect();
-  return { x: evt.clientX - r.left, y: evt.clientY - r.top };
+  return { x: (evt.clientX - r.left - view.x) / view.z,
+           y: (evt.clientY - r.top - view.y) / view.z };
 }
 
-let drag = null;
+const view = { x: 0, y: 0, z: 1 };
+
+function applyView() {
+  viewport.setAttribute("transform", `translate(${view.x},${view.y}) scale(${view.z})`);
+  const el_ = document.getElementById("zoomVal");
+  if (el_) el_.textContent = Math.round(view.z * 100) + "%";
+}
+
+function zoomAt(cx, cy, factor) {
+  const z = Math.max(0.2, Math.min(4, view.z * factor));
+  if (z === view.z) return;
+  // 커서 아래 지점이 제자리에 있도록 이동량을 보정한다.
+  view.x = cx - (cx - view.x) * (z / view.z);
+  view.y = cy - (cy - view.y) * (z / view.z);
+  view.z = z;
+  applyView();
+}
+
+function resetView() { view.x = view.y = 0; view.z = 1; applyView(); }
+
+sheet.addEventListener("wheel", evt => {
+  evt.preventDefault();
+  const r = sheet.getBoundingClientRect();
+  zoomAt(evt.clientX - r.left, evt.clientY - r.top, evt.deltaY < 0 ? 1.1 : 1 / 1.1);
+}, { passive: false });
+
+const SNAP = 10;
+const snap = v => Math.round(v / SNAP) * SNAP;
+
+let drag = null;      // 심볼 이동
+let band = null;      // 범위 선택
+let pan = null;       // 화면 이동
 
 sheet.addEventListener("mousedown", evt => {
   if (runtime) return;
   const p = svgPoint(evt);
 
+  // 가운데 버튼 또는 스페이스 + 드래그 = 화면 이동
+  if (evt.button === 1 || spaceDown) {
+    evt.preventDefault();
+    pan = { x: evt.clientX - view.x, y: evt.clientY - view.y };
+    return;
+  }
+  if (evt.button !== 0) return;
+
   if (placing) {
     addNode(placing, p.x - getSym(placing).w / 2, p.y - getSym(placing).h / 2);
+    commit("심볼 배치");
     document.querySelectorAll("#palette button").forEach(b => b.classList.remove("on"));
     placing = null;
     setStatus("");
@@ -677,34 +823,203 @@ sheet.addEventListener("mousedown", evt => {
   }
 
   const g = evt.target.closest("[data-id]");
-  if (!g) { select(null); return; }
+  if (!g) {
+    if (!evt.shiftKey) select(null);
+    band = { x0: p.x, y0: p.y, add: evt.shiftKey };
+    return;
+  }
+
   const n = scene.nodes.find(v => v.id === g.dataset.id);
-  select(n.id);
-  drag = { id: n.id, dx: p.x - n.x, dy: p.y - n.y };
+  // 이미 선택된 것을 다시 집으면 선택을 유지한다 — 여러 개를 함께 끌 수 있어야 한다.
+  if (evt.shiftKey) select(n.id, true);
+  else if (!selection.has(n.id)) select(n.id);
+
+  drag = { ox: p.x, oy: p.y, moved: false,
+           start: selectedNodes().map(v => ({ id: v.id, x: v.x, y: v.y })) };
 });
 
 window.addEventListener("mousemove", evt => {
-  if (!drag) return;
+  if (pan) {
+    view.x = evt.clientX - pan.x;
+    view.y = evt.clientY - pan.y;
+    applyView();
+    return;
+  }
+
   const p = svgPoint(evt);
-  const n = scene.nodes.find(v => v.id === drag.id);
-  n.x = Math.round((p.x - drag.dx) / 10) * 10;
-  n.y = Math.round((p.y - drag.dy) / 10) * 10;
-  layer.querySelector(`[data-id="${n.id}"]`).setAttribute("transform", `translate(${n.x},${n.y})`);
+
+  if (band) {
+    const x = Math.min(band.x0, p.x), y = Math.min(band.y0, p.y);
+    const w = Math.abs(p.x - band.x0), h = Math.abs(p.y - band.y0);
+    bandRect.setAttribute("x", x); bandRect.setAttribute("y", y);
+    bandRect.setAttribute("width", w); bandRect.setAttribute("height", h);
+    bandRect.style.display = "";
+    band.box = { x, y, w, h };
+    return;
+  }
+
+  if (!drag) return;
+  const dx = snap(p.x - drag.ox), dy = snap(p.y - drag.oy);
+  if (dx || dy) drag.moved = true;
+  for (const s of drag.start) {
+    const n = scene.nodes.find(v => v.id === s.id);
+    n.x = s.x + dx; n.y = s.y + dy;
+    layer.querySelector(`[data-id="${n.id}"]`)
+         .setAttribute("transform", `translate(${n.x},${n.y})`);
+  }
   drawSel();
 });
 
-window.addEventListener("mouseup", () => { drag = null; });
+window.addEventListener("mouseup", () => {
+  if (pan) { pan = null; return; }
 
-window.addEventListener("keydown", evt => {
-  if (runtime || !selectedId) return;
-  if (evt.key === "Delete" || evt.key === "Backspace") {
-    if (document.activeElement && /INPUT|SELECT/.test(document.activeElement.tagName)) return;
-    scene.nodes = scene.nodes.filter(n => n.id !== selectedId);
-    selectedId = null;
-    render();
-    showProps();
+  if (band) {
+    if (band.box && (band.box.w > 3 || band.box.h > 3)) {
+      if (!band.add) selection.clear();
+      const b = band.box;
+      for (const n of scene.nodes) {
+        if (n.x < b.x + b.w && b.x < n.x + n.w && n.y < b.y + b.h && b.y < n.y + n.h)
+          selection.add(n.id);
+      }
+      drawSel(); showProps();
+      setStatus(`${selection.size}개 선택됨`);
+    }
+    bandRect.style.display = "none";
+    band = null;
+    return;
+  }
+
+  if (drag) {
+    if (drag.moved) commit(drag.start.length > 1 ? `${drag.start.length}개 이동` : "이동");
+    drag = null;
   }
 });
+
+/* ------------------------------------------------------------------ *
+ * 4b. 편집 명령 — 정렬 / 순서 / 복제
+ * ------------------------------------------------------------------ */
+const ALIGN = {
+  left:   ns => { const v = Math.min(...ns.map(n => n.x));            ns.forEach(n => n.x = v); },
+  hcenter:ns => { const v = avg(ns, n => n.x + n.w / 2);              ns.forEach(n => n.x = Math.round(v - n.w / 2)); },
+  right:  ns => { const v = Math.max(...ns.map(n => n.x + n.w));      ns.forEach(n => n.x = v - n.w); },
+  top:    ns => { const v = Math.min(...ns.map(n => n.y));            ns.forEach(n => n.y = v); },
+  vcenter:ns => { const v = avg(ns, n => n.y + n.h / 2);              ns.forEach(n => n.y = Math.round(v - n.h / 2)); },
+  bottom: ns => { const v = Math.max(...ns.map(n => n.y + n.h));      ns.forEach(n => n.y = v - n.h); },
+};
+const avg = (ns, f) => ns.reduce((a, n) => a + f(n), 0) / ns.length;
+
+/** 양 끝은 두고 사이를 고르게. 간격이 아니라 중심 간격을 맞춘다. */
+function distribute(axis) {
+  const ns = selectedNodes();
+  if (ns.length < 3) return;
+  const k = axis === "h" ? "x" : "y", s = axis === "h" ? "w" : "h";
+  ns.sort((a, b) => (a[k] + a[s] / 2) - (b[k] + b[s] / 2));
+  const first = ns[0][k] + ns[0][s] / 2;
+  const last = ns[ns.length - 1][k] + ns[ns.length - 1][s] / 2;
+  const step = (last - first) / (ns.length - 1);
+  ns.forEach((n, i) => { if (i && i < ns.length - 1) n[k] = Math.round(first + step * i - n[s] / 2); });
+}
+
+function doAlign(kind) {
+  const ns = selectedNodes();
+  if (ns.length < 2) { setStatus("2개 이상 선택하세요"); return; }
+  if (kind === "dh" || kind === "dv") {
+    if (ns.length < 3) { setStatus("균등 배치는 3개 이상 필요합니다"); return; }
+    distribute(kind === "dh" ? "h" : "v");
+  } else ALIGN[kind](ns);
+  render(); commit("정렬");
+}
+
+function reorder(toFront) {
+  const sel = selectedNodes();
+  if (!sel.length) return;
+  const rest = scene.nodes.filter(n => !selection.has(n.id));
+  scene.nodes = toFront ? [...rest, ...sel] : [...sel, ...rest];
+  render(); commit(toFront ? "맨 앞으로" : "맨 뒤로");
+}
+
+let clipboard = [];
+
+function copySelection() {
+  clipboard = selectedNodes().map(n => ({ ...n }));
+  setStatus(`${clipboard.length}개 복사됨`);
+}
+
+function pasteClipboard(offset = 20) {
+  if (!clipboard.length) return;
+  selection.clear();
+  for (const c of clipboard) {
+    const n = { ...c, id: "n" + (seq++), x: c.x + offset, y: c.y + offset };
+    scene.nodes.push(n);
+    selection.add(n.id);
+  }
+  render(); showProps(); commit("붙여넣기");
+  setStatus(`${clipboard.length}개 붙여넣음`);
+}
+
+function deleteSelection() {
+  if (!selection.size) return;
+  const n = selection.size;
+  scene.nodes = scene.nodes.filter(v => !selection.has(v.id));
+  selection.clear();
+  render(); showProps(); commit(`${n}개 삭제`);
+}
+
+function nudge(dx, dy) {
+  const ns = selectedNodes();
+  if (!ns.length) return;
+  ns.forEach(n => { n.x += dx; n.y += dy; });
+  render();
+}
+
+/* ------------------------------------------------------------------ *
+ * 4c. 키보드
+ * ------------------------------------------------------------------ */
+let spaceDown = false;
+const typing = () => document.activeElement &&
+  /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
+
+window.addEventListener("keyup", e => { if (e.code === "Space") spaceDown = false; });
+
+window.addEventListener("keydown", evt => {
+  if (typing()) return;
+
+  if (evt.code === "Space") { spaceDown = true; evt.preventDefault(); return; }
+
+  const ctrl = evt.ctrlKey || evt.metaKey;
+  if (ctrl) {
+    const k = evt.key.toLowerCase();
+    if (k === "z") { evt.preventDefault(); evt.shiftKey ? redo() : undo(); return; }
+    if (k === "y") { evt.preventDefault(); redo(); return; }
+    if (runtime) return;
+    if (k === "a") { evt.preventDefault(); scene.nodes.forEach(n => selection.add(n.id));
+                     drawSel(); showProps(); setStatus(`${selection.size}개 선택됨`); return; }
+    if (k === "c") { evt.preventDefault(); copySelection(); return; }
+    if (k === "v") { evt.preventDefault(); pasteClipboard(); return; }
+    if (k === "d") { evt.preventDefault(); copySelection(); pasteClipboard(); return; }
+    if (k === "0") { evt.preventDefault(); resetView(); return; }
+    return;
+  }
+
+  if (runtime) return;
+
+  if (evt.key === "Escape") { select(null); setStatus(""); return; }
+  if (evt.key === "Delete" || evt.key === "Backspace") {
+    evt.preventDefault(); deleteSelection(); return;
+  }
+
+  const step = evt.shiftKey ? SNAP : 1;
+  const move = { ArrowLeft: [-step, 0], ArrowRight: [step, 0],
+                 ArrowUp: [0, -step], ArrowDown: [0, step] }[evt.key];
+  if (move) {
+    evt.preventDefault();
+    nudge(move[0], move[1]);
+    clearTimeout(nudge.timer);
+    // 방향키를 연타할 때 한 칸마다 기록하면 되돌리기가 쓸모없어진다.
+    nudge.timer = setTimeout(() => commit("이동"), 400);
+  }
+});
+
 
 /* ------------------------------------------------------------------ *
  * 5. 속성 패널 — 심볼 ↔ 포인트 바인딩이 작화의 핵심이다.
@@ -719,7 +1034,13 @@ const MODES = {
 
 function showProps() {
   const box = document.getElementById("props");
-  const n = scene.nodes.find(v => v.id === selectedId);
+  const multi = selection.size;
+  if (multi > 1) {
+    box.innerHTML = `<div class="hint">${multi}개 선택됨 — 정렬·순서·복제는 아래 버튼과
+      단축키로. 속성 편집은 하나만 선택했을 때 가능합니다.</div>`;
+    return;
+  }
+  const n = onlySelected();
   if (!n) { box.innerHTML = '<div class="hint">선택된 심볼이 없습니다.</div>'; return; }
 
   box.innerHTML = `
@@ -750,11 +1071,12 @@ function showProps() {
       <input id="pOn" type="color" value="${n.onColor}"><input id="pOff" type="color" value="${n.offColor}">
     </div>`;
 
-  const bind = (id, key, cast = v => v) =>
-    box.querySelector(id).addEventListener("input", e => {
-      n[key] = cast(e.target.value);
-      render();
-    });
+  const bind = (id, key, cast = v => v) => {
+    const elm = box.querySelector(id);
+    elm.addEventListener("input", e => { n[key] = cast(e.target.value); render(); });
+    // 기록은 입력이 끝났을 때 한 번. input 마다 쌓으면 글자 수만큼 되돌려야 한다.
+    elm.addEventListener("change", () => commit("속성 변경"));
+  };
 
   bind("#pTag", "tag");
   bind("#pMode", "mode");
@@ -941,8 +1263,20 @@ document.getElementById("btnLoad").onclick = async () => {
 };
 
 document.getElementById("btnClear").onclick = () => {
-  scene.nodes = []; selectedId = null; render(); showProps();
+  scene.nodes = []; selection.clear(); render(); showProps(); commit("전체 삭제");
 };
+
+/* 편집 명령 버튼 — 키보드 단축키와 같은 함수를 부른다. 경로가 둘이면 언젠가 갈라진다. */
+document.getElementById("btnUndo").onclick = undo;
+document.getElementById("btnRedo").onclick = redo;
+document.getElementById("btnZoomIn").onclick  = () => zoomAt(sheet.clientWidth / 2, sheet.clientHeight / 2, 1.25);
+document.getElementById("btnZoomOut").onclick = () => zoomAt(sheet.clientWidth / 2, sheet.clientHeight / 2, 1 / 1.25);
+document.getElementById("btnZoomReset").onclick = resetView;
+document.getElementById("btnDup").onclick   = () => { copySelection(); pasteClipboard(); };
+document.getElementById("btnFront").onclick  = () => reorder(true);
+document.getElementById("btnBack").onclick   = () => reorder(false);
+for (const b of document.querySelectorAll("[data-align]"))
+  b.onclick = () => doAlign(b.dataset.align);
 
 /* 팔레트 구성 — 내장 심볼 + 가져온 심볼 */
 const pal = document.getElementById("palette");
@@ -1176,9 +1510,10 @@ document.getElementById("btnDemo").onclick = () => {
   scene.nodes = [];
   seq = 1;
   for (const [type, x, y, over] of DEMO) Object.assign(addNode(type, x, y), over);
-  selectedId = null;
+  selection.clear();
   render();
   showProps();
+  commit("샘플 화면");
   setStatus("샘플 " + scene.nodes.length + "개 — [런타임]을 눌러보세요");
 };
 
